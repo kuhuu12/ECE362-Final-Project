@@ -1,12 +1,14 @@
-//main file
 #include "tft.h"
 #include "input.h"
 #include "sound.h"
 #include "leds.h"
 #include "game.h"
+#include "neopixel.h"
+#include <stdbool.h>
+#include "pico/stdlib.h"
+#define BUTTON_PIN 21
 
-#include "pico/stdlib.h"   // stdio_init_all, gpio_get, sleep_ms
-#include "pins.h"          // BUTTON_PIN, if it's defined there
+
 int main(void) {
     // Initialize standard I/O
     stdio_init_all();
@@ -20,8 +22,14 @@ int main(void) {
     // Step 3: Initialize TFT display
     init_tft();
 
+    // Step 4: Initialize NeoPixel LEDs
+    neopixel_init();
+
     // Initialize game variables and pipes
     reset_game();
+
+    // Turn off LEDs at the start
+    neopixel_clear();
 
     // Draw initial screen
     draw_game();
@@ -37,6 +45,9 @@ int main(void) {
             // Update bird, pipes, collisions and screen
             update_game_frame();
 
+            // Update LEDs based on current score
+            neopixel_score(score);
+
             game_over_drawn = false;
 
         } else {
@@ -44,6 +55,10 @@ int main(void) {
             // Show game-over screen once
             if (!game_over_drawn) {
                 show_game_over();
+
+                // Flash LEDs red when bird crashes
+                neopixel_game_over();
+
                 game_over_drawn = true;
             }
 
@@ -62,6 +77,10 @@ int main(void) {
 
             if (gpio_get(BUTTON_PIN) == 0) {
                 reset_game();
+
+                // Reset LEDs for new game
+                neopixel_clear();
+
                 draw_game();
             }
 
@@ -75,3 +94,4 @@ int main(void) {
         sleep_ms(20);
     }
 }
+

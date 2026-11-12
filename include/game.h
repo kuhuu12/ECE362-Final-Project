@@ -4,6 +4,7 @@
 #include <stdbool.h>
 
 extern bool game_over;
+extern int score;
 
 void game_run(void);
 void reset_game(void);
