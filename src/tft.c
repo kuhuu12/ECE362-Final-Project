@@ -1,5 +1,6 @@
 #include "pico/stdlib.h"
 #include "hardware/spi.h"
+#include "tft.h"
 #include <stdlib.h>
 #define TFT_DC   12
 #define TFT_RST  13
