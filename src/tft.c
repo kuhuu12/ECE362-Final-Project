@@ -1,56 +1,40 @@
+#include <stdbool.h>
+#include <stdlib.h>
 #include "pico/stdlib.h"
 #include "hardware/spi.h"
 #include "tft.h"
-#include <stdlib.h>
-#define TFT_DC   12
-#define TFT_RST  13
+#include "game.h"
+#include "input.h"
+#include "pins.h"
 
-#define TFT_SCK  10
-#define TFT_MOSI 11
-#define TFT_CS   9
-#define BUTTON_PIN 21
-//
-
-#define TFT_WIDTH  240
-#define TFT_HEIGHT 320
-
-// RGB565 colors
-#define BLACK  0x0000
-#define WHITE  0xFFFF
-#define RED    0xF800
-#define GREEN  0x07E0
-#define BLUE   0x001F
-#define YELLOW 0xFFE0
-
-float bird_y = 160.0f;
-float bird_velocity = 0.0f;
-int score = 0;
-bool game_over = false;
-
-#define JUMP_STRENGTH -5.0f
-#define GRAVITY 0.25f
+// ---------------------------------------------------------------
+// Game settings
+// ---------------------------------------------------------------
 #define BIRD_SIZE 12
 #define BIRD_X 60
-
-
+#define BIRD_MAX_SPEED 5.0f      // pixels per frame at full joystick up/down
 
 #define PIPE_WIDTH 30
 #define PIPE_GAP 90
-#define PIPE_SPEED 2
 #define PIPE_SPACING 130
 #define NUM_PIPES 3
+#define PIPE_SPEED_DEFAULT 2     // pixels per frame with the stick centered
+#define PIPE_SPEED_MIN 1
+#define PIPE_SPEED_MAX 5
 
+float bird_y = 160.0f;
+int score = 0;
+bool game_over = false;
 
+static int pipe_speed = PIPE_SPEED_DEFAULT;
+
+// ---------------------------------------------------------------
+// TFT display driver (SPI1)
+// ---------------------------------------------------------------
 void init_gpio(void) {
-    // Configure SPI pins
+    // Configure SPI pins (chip select is driven manually in init_tft_gpio)
     gpio_set_function(TFT_SCK, GPIO_FUNC_SPI);
     gpio_set_function(TFT_MOSI, GPIO_FUNC_SPI);
-    gpio_set_function(TFT_CS, GPIO_FUNC_SPI);
-
-    // Configure button
-    gpio_init(BUTTON_PIN);
-    gpio_set_dir(BUTTON_PIN, GPIO_IN);
-    gpio_pull_up(BUTTON_PIN);
 }
 
 void init_spi(void) {
@@ -192,47 +176,6 @@ void tft_fill_screen(uint16_t color) {
     gpio_put(TFT_CS, 1);
 }
 
-//step 1-4 makes sure spi communicates with display;checks whether it shows color and 
-
-
-//step 5 Button input — make the bird jump
-void check_button(void) {
-    static bool last_button_state = false;
-
-    // Button is active LOW
-    bool button_pressed = (gpio_get(BUTTON_PIN) == 0);
-
-    // Detect a new button press
-    if (button_pressed && !last_button_state) {
-        bird_velocity = JUMP_STRENGTH;
-    }
-
-    last_button_state = button_pressed;
-}
-
-
-
-
-//step 6Bird movement — add gravity and falling
-void update_bird(void) {
-    // Apply gravity
-    bird_velocity += GRAVITY;
-
-    // Update vertical position
-    bird_y += bird_velocity;
-
-    // Prevent bird from going above screen
-    if (bird_y < 0) {
-        bird_y = 0;
-        bird_velocity = 0;
-    }
-
-    // Prevent bird from going below screen
-    if (bird_y > TFT_HEIGHT - BIRD_SIZE) {
-        bird_y = TFT_HEIGHT - BIRD_SIZE;
-        bird_velocity = 0;
-    }
-}
 void tft_fill_rect(int x, int y, int width,
                    int height, uint16_t color) {
 
@@ -274,6 +217,24 @@ void tft_fill_rect(int x, int y, int width,
     gpio_put(TFT_CS, 1);
 }
 
+// ---------------------------------------------------------------
+// Bird: the joystick's Y axis sets how fast it moves up or down
+// ---------------------------------------------------------------
+void update_bird(void) {
+    // Stick up (+1.0) moves the bird up the screen (smaller y)
+    bird_y -= input_get_y() * BIRD_MAX_SPEED;
+
+    // Prevent bird from going above screen
+    if (bird_y < 0) {
+        bird_y = 0;
+    }
+
+    // Prevent bird from going below screen
+    if (bird_y > TFT_HEIGHT - BIRD_SIZE) {
+        bird_y = TFT_HEIGHT - BIRD_SIZE;
+    }
+}
+
 void draw_bird(void) {
     tft_fill_rect(BIRD_X, (int)bird_y,
                   BIRD_SIZE, BIRD_SIZE, YELLOW);
@@ -284,33 +245,9 @@ void erase_bird(int previous_y) {
                   BIRD_SIZE, BIRD_SIZE, BLUE);
 }
 
-void update_game_frame(void) {
-    if (game_over) {
-        return;
-    }
-
-    // Check button input
-    check_button();
-
-    // Update bird movement
-    update_bird();
-
-    // Move pipes
-    update_pipes();
-
-    // Detect collisions
-    check_game_over();
-
-    // Update score only if still playing
-    if (!game_over) {
-        update_score();
-    }
-
-    // Draw updated game
-    draw_game();
-}
-//step 7 pipes — generate obstacles and move them across the screen
-
+// ---------------------------------------------------------------
+// Pipes: the joystick's X axis sets how fast they scroll
+// ---------------------------------------------------------------
 typedef struct {
     int x;
     int gap_y;
@@ -318,6 +255,7 @@ typedef struct {
 } Pipe;
 
 Pipe pipes[NUM_PIPES];
+
 void init_pipes(void) {
     for (int i = 0; i < NUM_PIPES; i++) {
         pipes[i].x = TFT_WIDTH + i * PIPE_SPACING;
@@ -329,22 +267,28 @@ void init_pipes(void) {
     }
 }
 
-void draw_pipe(Pipe *pipe) {
-    // Top pipe
-    tft_fill_rect(pipe->x, 0,
-                  PIPE_WIDTH, pipe->gap_y, GREEN);
-
-    // Bottom pipe
+// Draw (or erase) the top and bottom halves of a pipe, limited to
+// the columns x .. x + width
+void draw_pipe_columns(Pipe *pipe, int x, int width, uint16_t color) {
     int bottom_y = pipe->gap_y + PIPE_GAP;
 
-    tft_fill_rect(pipe->x, bottom_y,
-                  PIPE_WIDTH, TFT_HEIGHT - bottom_y,
-                  GREEN);
+    tft_fill_rect(x, 0, width, pipe->gap_y, color);
+    tft_fill_rect(x, bottom_y, width, TFT_HEIGHT - bottom_y, color);
+}
+
+void draw_pipe(Pipe *pipe) {
+    draw_pipe_columns(pipe, pipe->x, PIPE_WIDTH, GREEN);
 }
 
 void update_pipes(void) {
     for (int i = 0; i < NUM_PIPES; i++) {
-        pipes[i].x -= PIPE_SPEED;
+        int old_x = pipes[i].x;
+        pipes[i].x -= pipe_speed;
+
+        // Only the edges change: erase the trailing edge, draw the leading edge
+        draw_pipe_columns(&pipes[i], old_x + PIPE_WIDTH - pipe_speed,
+                          pipe_speed, BLUE);
+        draw_pipe_columns(&pipes[i], pipes[i].x, pipe_speed, GREEN);
 
         // Pipe has moved off the left side
         if (pipes[i].x + PIPE_WIDTH < 0) {
@@ -369,36 +313,10 @@ void update_pipes(void) {
         }
     }
 }
-void erase_pipe(Pipe *pipe) {
-    tft_fill_rect(pipe->x, 0,
-                  PIPE_WIDTH, pipe->gap_y, BLUE);
 
-    int bottom_y = pipe->gap_y + PIPE_GAP;
-
-    tft_fill_rect(pipe->x, bottom_y,
-                  PIPE_WIDTH, TFT_HEIGHT - bottom_y,
-                  BLUE);
-}
-void update_pipe_frames(void) {
-    // Erase old pipe positions
-    for (int i = 0; i < NUM_PIPES; i++) {
-        erase_pipe(&pipes[i]);
-    }
-
-    // Move pipes
-    update_pipes();
-
-    // Draw new pipe positions
-    for (int i = 0; i < NUM_PIPES; i++) {
-        draw_pipe(&pipes[i]);
-    }
-}
-
-
-
-
-//step 8-Collision detection and scoring — detect crashes and track points
-
+// ---------------------------------------------------------------
+// Collision detection and scoring
+// ---------------------------------------------------------------
 bool check_pipe_collision(void) {
     for (int i = 0; i < NUM_PIPES; i++) {
 
@@ -442,6 +360,7 @@ void update_score(void) {
         }
     }
 }
+
 void check_game_over(void) {
     if (check_pipe_collision() ||
         check_boundary_collision()) {
@@ -449,22 +368,26 @@ void check_game_over(void) {
         game_over = true;
     }
 }
+
+// ---------------------------------------------------------------
+// Game flow
+// ---------------------------------------------------------------
 void reset_game(void) {
     // Reset bird
     bird_y = 160.0f;
-    bird_velocity = 0.0f;
 
     // Reset score
     score = 0;
 
     // Reset pipes
+    pipe_speed = PIPE_SPEED_DEFAULT;
     init_pipes();
 
     // Resume game
     game_over = false;
 }
 
-//step 9 combines
+// Redraw the whole screen (used when a game starts)
 void draw_game(void) {
     // Clear background
     tft_fill_screen(BLUE);
@@ -478,17 +401,34 @@ void draw_game(void) {
     draw_bird();
 }
 
+// One frame of the game. input_update() must be called before this.
+void update_game_frame(void) {
+    if (game_over) {
+        return;
+    }
+
+    // Joystick X sets the scroll speed: centered = default, right = faster, left = slower
+    pipe_speed = PIPE_SPEED_DEFAULT + (int)(input_get_x() * 3.0f);
+    if (pipe_speed < PIPE_SPEED_MIN) pipe_speed = PIPE_SPEED_MIN;
+    if (pipe_speed > PIPE_SPEED_MAX) pipe_speed = PIPE_SPEED_MAX;
+
+    // Erase the bird at its old position
+    erase_bird((int)bird_y);
+
+    // Move the bird (joystick Y) and the pipes (joystick X)
+    update_bird();
+    update_pipes();
+
+    // Detect collisions
+    check_game_over();
+
+    // Update score only if still playing
+    if (!game_over) {
+        update_score();
+        draw_bird();
+    }
+}
+
 void show_game_over(void) {
     tft_fill_screen(RED);
-}
-bool restart_button_pressed(void) {
-    static bool last_state = false;
-
-    bool current_state = (gpio_get(BUTTON_PIN) == 0);
-
-    bool new_press = current_state && !last_state;
-
-    last_state = current_state;
-
-    return new_press;
 }

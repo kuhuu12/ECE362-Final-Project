@@ -1,7 +1,7 @@
-
 #include "neopixel.h"
 #include "ws2812.pio.h"
 
+#include <stdbool.h>
 #include "pico/stdlib.h"
 #include "hardware/pio.h"
 #include "hardware/clocks.h"
@@ -76,11 +76,13 @@ void neopixel_clear(void) {
     neopixel_show();
 }
 
-// Show the Flappy Bird score using green LEDs
+// Show the score: one LED per point, green normally and yellow at HIGH_SCORE
 void neopixel_score(int score) {
+    bool high = (score >= HIGH_SCORE);
+
     for (int i = 0; i < NUM_LEDS; i++) {
         if (i < score) {
-            neopixel_set_pixel(i, 0, 50, 0);
+            neopixel_set_pixel(i, high ? 50 : 0, 50, 0);
         } else {
             neopixel_set_pixel(i, 0, 0, 0);
         }
@@ -89,14 +91,11 @@ void neopixel_score(int score) {
     neopixel_show();
 }
 
-// Flash red when the player loses
+// Solid red when the player loses (main clears it when a new game starts)
 void neopixel_game_over(void) {
     for (int i = 0; i < NUM_LEDS; i++) {
         neopixel_set_pixel(i, 50, 0, 0);
     }
 
     neopixel_show();
-    sleep_ms(300);
-
-    neopixel_clear();
 }
